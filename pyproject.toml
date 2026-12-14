@@ -1,0 +1,44 @@
+[project]
+name = "hasta"
+version = "0.1.0"
+description = "Teach your computer your own hand gestures, and talk to it. Runs on your machine."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Thrishank Kuntimaddi" }]
+requires-python = ">=3.11,<3.15"
+keywords = ["gestures", "hand tracking", "accessibility", "voice assistant", "mediapipe"]
+classifiers = [
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Desktop Environment",
+  "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = [
+  "mediapipe>=0.10.14",
+  "numpy>=1.26",
+  "pynput>=1.7.7",
+]
+
+[project.optional-dependencies]
+voice = ["vosk>=0.3.44", "sounddevice>=0.4.6"]
+chat = ["anthropic>=1.0"]
+all = ["hasta[voice,chat]"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+hasta = "hasta.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/thrishankkuntimaddi/hasta"
+Issues = "https://github.com/thrishankkuntimaddi/hasta/issues"
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110

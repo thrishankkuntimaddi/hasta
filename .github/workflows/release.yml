@@ -1,0 +1,49 @@
+name: Release
+
+# Tag a version (git tag v0.1.0 && git push --tags) to build a ready-to-run download for each
+# system and attach it to a GitHub release. People without Python can use these.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            name: hasta-macos-arm64
+          - os: windows-latest
+            name: hasta-windows-x64
+          - os: ubuntu-latest
+            name: hasta-linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv pip install ".[all]" pyinstaller
+      - name: Build
+        shell: bash
+        run: >
+          uv run --no-sync pyinstaller --noconfirm --onedir --name hasta
+          --collect-all mediapipe --collect-all vosk --collect-data hasta
+          --hidden-import pynput.keyboard._xorg --hidden-import pynput.mouse._xorg
+          --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32
+          --hidden-import pynput.keyboard._darwin --hidden-import pynput.mouse._darwin
+          packaging/entry.py
+      - name: Check it starts
+        shell: bash
+        run: dist/hasta/hasta --version
+      - name: Zip
+        shell: bash
+        run: |
+          cd dist
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z a "../${{ matrix.name }}.zip" hasta; else zip -qr "../${{ matrix.name }}.zip" hasta; fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.name }}.zip
