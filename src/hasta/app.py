@@ -65,7 +65,12 @@ class Hasta:
         self.cfg = cfg
         self.window = Window(cfg["window"] if window is None else window)
         voice = cfg["voice"]
-        self.speaker = Speaker(voice.get("voice")) if voice["enabled"] else None
+        # Set while Hasta talks, so its own voice from the speakers isn't heard as a command.
+        self.mute = threading.Event()
+        self.speaker = None
+        if voice["enabled"]:
+            piper = models.piper_voice(download=False) if voice.get("speech") == "natural" else None
+            self.speaker = Speaker(piper, voice.get("voice"), self.mute)
         self.executor = Executor(dry_run, cfg["allow_shell"], say=self.say)
         self.trained = Library().classifier(cfg["strictness"])
         self.binder = Binder(cfg["bindings"])
@@ -77,6 +82,7 @@ class Hasta:
         self.replies: queue.Queue[Reply] = queue.Queue()
         self._thinking = False
         self._asking = False
+        self._seeing = ""
         self.ears = None
         self.chat = None
         self.apps: dict[str, str] = {}
@@ -93,22 +99,34 @@ class Hasta:
     # ---------- voice ----------
 
     def _start_voice(self) -> None:
-        model = models.speech_model(download=False)
-        if model is None:
-            print("[hasta] voice commands are off until you run `hasta setup` (a 40 MB download).")
+        voice = self.cfg["voice"]
+        whisper = None
+        if voice.get("hearing") == "good":
+            try:
+                whisper = models.whisper(download=False)
+            except Exception as e:  # noqa: BLE001
+                print(f"[hasta] Whisper unavailable ({e}); using the light speech model")
+        vosk_dir = models.speech_model(download=False)
+        # The small model is only needed for the wake phrase, or when there's no Whisper.
+        if whisper is not None and not voice["wake_word"]:
+            vosk_dir = None
+        if whisper is None and vosk_dir is None:
+            print("[hasta] voice commands are off until you run `hasta setup`.")
             return
         try:
             from hasta.voice.listen import Ears
 
-            self.ears = Ears(model)
+            self.ears = Ears(vosk_dir, whisper, self.mute)
         except Exception as e:  # noqa: BLE001 - no microphone, no PortAudio…
             print(f"[hasta] can't hear: {e}")
             return
+        print(f"[hasta] hearing with {self.ears.engine}, speaking with the "
+              f"{self.speaker.engine if self.speaker else 'no'} voice")  # fmt: skip
         self.apps = installed_apps()
         gestures = sorted({t.split(":")[0] for t in self.cfg["bindings"]} | set(self.trained.gestures))
         self.phrases = phrasebook(self.apps, gestures)
-        if self.cfg["voice"]["wake_word"]:
-            self.ears.start_wake(self.cfg["voice"]["wake_phrase"], self.phrases, self._heard)
+        if voice["wake_word"]:
+            self.ears.start_wake(voice["wake_phrase"], self.phrases, self._heard)
 
     def say(self, text: str) -> None:
         self.window.say(text)
@@ -261,9 +279,12 @@ class Hasta:
                 gesture = None
                 if hand is not None:
                     gesture = recognize(hand, self.trained, builtins)
+                    self._seeing = f"seeing: {gesture or '?'}"
                     # While pointing, a pinch changes the hand's shape: it's still the pointer.
                     if pointing and (gesture is None or hand.pinch < self.pointer.pinch_off):
                         gesture = self.recognizer.current
+                else:
+                    self._seeing = "no hand"
                 for event in self.recognizer.update(
                     gesture, hand.wrist if hand else None, hand.palm if hand else 1.0, t
                 ):
@@ -310,7 +331,10 @@ class Hasta:
             w.lantern.mood = "watching"
         talk = (0.5 + 0.5 * np.sin(time.monotonic() * 18)) if talking else 0.0
         w.gesture = self.recognizer.current or ""
-        w.status = "Paused · p to resume" if self.paused else "Watching · p pause · v talk · q quit"
+        w.status = (
+            "Paused · p to resume" if self.paused
+            else f"{self._seeing} · p pause · v talk · q quit"
+        )  # fmt: skip
         key = w.frame(frame, hands, talk)
         if key == ord("q"):
             self.running = False

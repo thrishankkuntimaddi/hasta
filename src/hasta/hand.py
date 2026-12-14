@@ -65,17 +65,36 @@ class Hand:
         gap = np.linalg.norm(self.points[THUMB_TIP, :2] - self.points[INDEX_TIP, :2])
         return float(gap) / self.palm
 
+    def bend(self, finger: str) -> float:
+        """How bent a finger is, in degrees: about 0 when straight, 150 and up when curled.
+        Joint angles don't change when the hand turns or tilts, unlike distances on screen."""
+        tip, pip, mcp = FINGERS[finger]
+        joints = [self.points[j] for j in (mcp, pip, tip - 1, tip)]
+        total = 0.0
+        for a, b, c in zip(joints, joints[1:], joints[2:]):
+            u, v = b - a, c - b
+            cos = float(np.dot(u, v) / (np.linalg.norm(u) * np.linalg.norm(v) + 1e-9))
+            total += float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
+        return total
+
     def extended(self, finger: str) -> bool:
-        tip, pip, _ = FINGERS[finger]
-        w = self.wrist
-        return bool(
-            np.linalg.norm(self.points[tip, :2] - w) > np.linalg.norm(self.points[pip, :2] - w) * 1.12
+        tip, _, mcp = FINGERS[finger]
+        reaches = np.linalg.norm(self.points[tip, :2] - self.wrist) > np.linalg.norm(
+            self.points[mcp, :2] - self.wrist
         )
+        return bool(self.bend(finger) < 55 and reaches)
+
+    def curled(self, finger: str) -> bool:
+        return self.bend(finger) > 95
 
 
 def builtin_gesture(hand: Hand) -> str | None:
-    """Shapes that work before anything is trained: open, fist, point, peace."""
+    """Shapes that work before anything is trained: open, fist, point, peace.
+
+    Every finger must be clearly straight or clearly curled; a hand in between is nothing."""
     up = tuple(f for f in FINGERS if hand.extended(f))
+    if any(not hand.curled(f) for f in FINGERS if f not in up):
+        return None
     return {
         ("index", "middle", "ring", "little"): "open",
         (): "fist",

@@ -56,3 +56,39 @@ def speech_model(download: bool = True) -> Path | None:
             z.extractall(tmp)
         shutil.move(str(Path(tmp) / SPEECH_MODEL), folder)
     return folder
+
+
+PIPER_VOICE = "en_US-lessac-medium"
+PIPER_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/"
+WHISPER_MODEL = "base.en"
+
+
+def piper_voice(download: bool = True) -> Path | None:
+    """The natural voice (~63 MB). None if it isn't downloaded and `download` is off."""
+    folder = paths.models_dir() / "piper"
+    model = folder / f"{PIPER_VOICE}.onnx"
+    if model.exists() and model.with_suffix(".onnx.json").exists():
+        return model
+    if not download:
+        return None
+    _download(PIPER_URL + model.name + ".json", model.with_suffix(".onnx.json"), "the voice's settings")
+    _download(PIPER_URL + model.name, model, "Hasta's natural voice, ~63 MB")
+    return model
+
+
+def whisper_dir() -> Path:
+    return paths.models_dir() / "whisper"
+
+
+def whisper(download: bool = True):  # noqa: ANN201 - faster_whisper.WhisperModel
+    """Whisper speech recognition (~140 MB), or None if unavailable."""
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        return None
+    root = whisper_dir()
+    if not download and not any(root.glob("**/model.bin")):
+        return None
+    if download and not any(root.glob("**/model.bin")):
+        print("[hasta] downloading better hearing (Whisper, ~140 MB, once)…", flush=True)
+    return WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", download_root=str(root))

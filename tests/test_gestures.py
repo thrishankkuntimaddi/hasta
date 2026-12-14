@@ -65,6 +65,25 @@ class TestClassifier:
         assert "fist" not in conf
 
 
+def test_half_bent_fingers_are_nothing():
+    hand = make_hand(OPEN)
+    # Bend the index halfway: neither straight nor curled.
+    hand.points[7, :2] = hand.points[6, :2] + (0.04, 0.0)
+    hand.points[8, :2] = hand.points[7, :2] + (0.02, 0.03)
+    assert builtin_gesture(hand) is None
+
+
+def test_builtin_shapes_survive_turning_the_hand():
+    for degrees in (-50, -25, 25, 50):
+        a = np.radians(degrees)
+        rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+        for up, name in [(OPEN, "open"), ((), "fist"), (("index",), "point"), (("index", "middle"), "peace")]:
+            hand = make_hand(up)
+            centre = hand.points[0, :2].copy()
+            hand.points[:, :2] = (hand.points[:, :2] - centre) @ rot.T + centre
+            assert builtin_gesture(hand) == name, (degrees, name)
+
+
 def test_builtin_shapes():
     assert builtin_gesture(make_hand(OPEN)) == "open"
     assert builtin_gesture(make_hand(())) == "fist"

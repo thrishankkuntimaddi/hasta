@@ -1,16 +1,21 @@
-"""Speaking with the voices the computer already has: nothing to download.
+"""Hasta's voice.
 
-macOS: `say`. Windows: the built-in speech synthesizer through PowerShell.
-Linux: espeak-ng, espeak or spd-say (install one: `sudo apt install espeak-ng`).
+"natural": Piper, a small neural voice that runs on this computer (a 63 MB voice, once).
+"system": the voices the computer already has (macOS `say`, Windows' built-in synthesizer,
+espeak-ng on Linux). Used when Piper isn't installed or its voice isn't downloaded.
+
+Audio plays with plain blocking writes on the speaker's own thread: no audio callbacks.
 """
 
 from __future__ import annotations
 
+import os
 import queue
 import shutil
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 WIN_SPEAK = (
     "Add-Type -AssemblyName System.Speech;"
@@ -20,8 +25,8 @@ WIN_SPEAK = (
 )
 
 
-def command(voice: str | None = None) -> list[str] | None:
-    """How to speak on this system (the text goes in on stdin), or None if nothing can."""
+def system_command(voice: str | None = None) -> list[str] | None:
+    """How to speak with a system voice (the text goes in on stdin), or None if nothing can."""
     if sys.platform == "darwin":
         return ["say", *(["-v", voice] if voice else []), "-f", "-"]
     if sys.platform == "win32":
@@ -29,21 +34,38 @@ def command(voice: str | None = None) -> list[str] | None:
     for exe in ("espeak-ng", "espeak"):
         if shutil.which(exe):
             return [exe, *(["-v", voice] if voice else []), "--stdin"]
-    if shutil.which("spd-say"):
-        return None  # spd-say has no stdin; handled in Speaker
     return None
 
 
 class Speaker:
-    """Says things one after another in the background; `stop()` cuts it short."""
+    """Says things one after another in the background; `stop()` cuts it short.
 
-    def __init__(self, voice: str | None = None) -> None:
+    `mute` is set while speaking (and a moment after), so the microphone ignores Hasta's own
+    voice coming out of the speakers."""
+
+    def __init__(self, piper_model: Path | None = None, voice: str | None = None,
+                 mute: threading.Event | None = None) -> None:  # fmt: skip
         self.voice = voice
+        self.mute = mute or threading.Event()
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._proc: subprocess.Popen[bytes] | None = None
         self._busy = threading.Event()
-        self.available = command(voice) is not None or bool(shutil.which("spd-say"))
-        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._cut = threading.Event()
+        self._piper = None
+        self.engine = "system"
+        if piper_model is not None and piper_model.exists():
+            try:
+                import sounddevice  # noqa: F401
+                from piper_tts import PiperVoice
+
+                self._piper = PiperVoice.load(str(piper_model))
+                self.engine = "natural"
+            except Exception as e:  # noqa: BLE001 - fall back to the system voice
+                print(f"[hasta] natural voice unavailable ({e}); using the system voice")
+        self.available = self._piper is not None or system_command(voice) is not None or bool(
+            shutil.which("spd-say")
+        )
+        self._thread = threading.Thread(target=self._run, daemon=True, name="hasta-voice")
         self._thread.start()
 
     @property
@@ -61,34 +83,70 @@ class Speaker:
                 self._queue.get_nowait()
             except queue.Empty:
                 break
+        self._cut.set()
         if self._proc and self._proc.poll() is None:
             self._proc.terminate()
 
     def close(self) -> None:
         self.stop()
         self._queue.put(None)
+        self._thread.join(timeout=2)
 
     def _run(self) -> None:
-        import os
-
-        env = {**os.environ, **({"HASTA_VOICE": self.voice} if self.voice else {})}
         while (text := self._queue.get()) is not None:
             self._busy.set()
+            self._cut.clear()
+            self.mute.set()
             try:
-                cmd = command(self.voice)
-                if cmd:
-                    self._proc = subprocess.Popen(
-                        cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL, env=env,
-                    )  # fmt: skip
-                    self._proc.communicate(text.encode("utf-8"))
-                elif shutil.which("spd-say"):
-                    self._proc = subprocess.Popen(["spd-say", "-w", "--", text])
-                    self._proc.wait()
+                if self._piper is not None:
+                    self._speak_piper(text)
                 else:
-                    print(f"[hasta] {text}")
-            except OSError as e:
+                    self._speak_system(text)
+            except Exception as e:  # noqa: BLE001 - never let speech take Hasta down
                 print(f"[hasta] can't speak ({e}): {text}")
             finally:
                 self._proc = None
                 self._busy.clear()
+                if self._queue.empty():
+                    # The room still echoes for a moment after the last word.
+                    threading.Timer(0.35, self._unmute).start()
+
+    def _unmute(self) -> None:
+        if not self._busy.is_set() and self._queue.empty():
+            self.mute.clear()
+
+    def _speak_piper(self, text: str) -> None:
+        import sounddevice as sd
+
+        stream = None
+        try:
+            for chunk in self._piper.synthesize(text):
+                if self._cut.is_set():
+                    break
+                if stream is None:
+                    stream = sd.RawOutputStream(samplerate=chunk.sample_rate, channels=1, dtype="int16")
+                    stream.start()
+                data = chunk.audio_int16_bytes
+                step = chunk.sample_rate // 10 * 2  # a tenth of a second, so stop() is quick
+                for i in range(0, len(data), step):
+                    if self._cut.is_set():
+                        break
+                    stream.write(data[i : i + step])
+        finally:
+            if stream is not None:
+                stream.stop()
+                stream.close()
+
+    def _speak_system(self, text: str) -> None:
+        env = {**os.environ, **({"HASTA_VOICE": self.voice} if self.voice else {})}
+        cmd = system_command(self.voice)
+        if cmd:
+            self._proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env
+            )
+            self._proc.communicate(text.encode("utf-8"))
+        elif shutil.which("spd-say"):
+            self._proc = subprocess.Popen(["spd-say", "-w", "--", text])
+            self._proc.wait()
+        else:
+            print(f"[hasta] {text}")

@@ -129,7 +129,9 @@ def cmd_bindings(_: argparse.Namespace) -> int:
 def cmd_say(args: argparse.Namespace) -> int:
     from hasta.voice.speak import Speaker
 
-    s = Speaker(config.load()["voice"].get("voice"))
+    cfg = config.load()
+    piper = models.piper_voice(download=False) if cfg["voice"]["speech"] == "natural" else None
+    s = Speaker(piper, cfg["voice"].get("voice"))
     if not s.available:
         print("No voice found. On Linux: sudo apt install espeak-ng")
         return 1
@@ -172,53 +174,142 @@ def _permissions_help() -> None:
         )
 
 
-def cmd_setup(_: argparse.Namespace) -> int:
-    print(f"Hasta {__version__} setup. Everything stays on this computer.\n")
-    cfg = config.load()
-    models.hand_model()
-    print("Hand model ✓")
+def _camera_ok(index: int, wait: float = 12.0) -> str | None:
+    """None if the camera sends a picture; otherwise what's wrong. Never hangs: macOS may be
+    showing its permission prompt, which can take a while to answer."""
+    import threading
 
-    print("Checking the camera…")
+    result: list[str | None] = []
+
+    def check() -> None:
+        try:
+            from hasta.tracker import Camera
+
+            cam = Camera(index)
+            ok = cam.read() is not None
+            cam.close()
+            result.append(None if ok else "it opened but sent no picture (permission?)")
+        except RuntimeError as e:
+            result.append(str(e))
+
+    t = threading.Thread(target=check, daemon=True)
+    t.start()
+    t.join(wait)
+    return result[0] if result else "no answer from the camera (a permission prompt may be waiting)"
+
+
+def _try_voice(cfg: dict) -> None:
+    """Hasta says hello, then listens once, so you know both directions work."""
+    import threading
+    import time
+
+    from hasta.voice.speak import Speaker
+
+    mute = threading.Event()
+    piper = models.piper_voice(download=False) if cfg["voice"]["speech"] == "natural" else None
+    speaker = Speaker(piper, cfg["voice"].get("voice"), mute)
+    speaker.say("Hi, I'm Hasta. Say next slide, so I can check I hear you.")
+    time.sleep(0.2)
+    while speaker.busy:
+        time.sleep(0.05)
+    speaker.close()
     try:
-        from hasta.tracker import Camera
+        from hasta.voice.listen import Ears
 
-        cam = Camera(cfg["camera"])
-        ok = cam.read() is not None
-        cam.close()
-        print("Camera ✓" if ok else "Camera opened but sent no picture (permission?)")
-    except RuntimeError as e:
-        print(f"Camera ✗ {e}")
-    _permissions_help()
+        whisper = models.whisper(download=False) if cfg["voice"]["hearing"] == "good" else None
+        ears = Ears(None if whisper else models.speech_model(download=False), whisper, mute)
+    except Exception as e:  # noqa: BLE001
+        print(f"  Microphone ✗ {e}")
+        return
+    print("  Listening… say: next slide")
+    time.sleep(0.6)  # learn the room's background noise
+    text = ears.listen_once(timeout=6, phrases=["next slide"])
+    level = ears.level
+    ears.close()
+    if text:
+        print(f"  Heard: “{text}” {'✓' if text == 'next slide' else '(not quite, but it hears you)'}")
+    elif level < 1e-4:
+        print("  Microphone ✗ total silence: allow Microphone for your terminal app, then run setup again.")
+    else:
+        print("  Heard nothing clear. Try again closer to the microphone: hasta setup")
 
-    cfg["voice"]["enabled"] = _ask("\nTalk to Hasta by voice?", True)
-    if cfg["voice"]["enabled"]:
-        if importlib.util.find_spec("vosk") is None or importlib.util.find_spec("sounddevice") is None:
-            print("Voice needs the voice extras: reinstall with hasta[voice] (the installer does this).")
-            cfg["voice"]["enabled"] = False
-        else:
-            models.speech_model()
-            print("Speech recognition ✓")
-            cfg["voice"]["wake_word"] = _ask(
-                f'Listen all the time for "{cfg["voice"]["wake_phrase"]}"? (otherwise hold an open hand, or press v)',
-                False,
+
+def cmd_setup(_: argparse.Namespace) -> int:
+    """Each step is saved as soon as it's done: stop any time with Ctrl+C and run it again."""
+    print(f"Hasta {__version__} setup. Everything stays on this computer. Ctrl+C stops; what's done is kept.\n")
+    cfg = config.load()
+    try:
+        models.hand_model()
+        print("Hand model ✓")
+        print("Checking the camera (macOS may ask for permission)…")
+        problem = _camera_ok(cfg["camera"])
+        print("Camera ✓" if problem is None else f"Camera ✗ {problem}")
+        _permissions_help()
+
+        cfg["voice"]["enabled"] = _ask("\nTalk to Hasta by voice?", True)
+        config.save(cfg)
+        if cfg["voice"]["enabled"]:
+            if importlib.util.find_spec("sounddevice") is None:
+                print("Voice needs the voice extras: reinstall with hasta[voice] (the installer does this).")
+                cfg["voice"]["enabled"] = False
+            else:
+                good = importlib.util.find_spec("faster_whisper") is not None and _ask(
+                    "Better hearing with Whisper? Handles accents and noisy rooms (~140 MB; no: ~40 MB)", True
+                )
+                cfg["voice"]["hearing"] = "good" if good else "light"
+                natural = importlib.util.find_spec("piper_tts") is not None and _ask(
+                    "A natural-sounding voice for Hasta? (~63 MB; no: the computer's own voice)", True
+                )
+                cfg["voice"]["speech"] = "natural" if natural else "system"
+                config.save(cfg)
+                if good:
+                    models.whisper()
+                    print("Hearing ✓")
+                if natural:
+                    models.piper_voice()
+                    print("Voice ✓")
+                cfg["voice"]["wake_word"] = _ask(
+                    f'Listen all the time for "{cfg["voice"]["wake_phrase"]}"? (otherwise hold an open hand still, or press v)',
+                    False,
+                )
+                if cfg["voice"]["wake_word"] or not good:
+                    models.speech_model()
+                config.save(cfg)
+                if _ask("Try the voice and microphone now?", True):
+                    _try_voice(cfg)
+
+        provider = _choose(
+            "\nChat with Hasta beyond simple commands, using", ["none", "anthropic", "ollama"],
+            cfg["chat"]["provider"] if cfg["chat"]["provider"] != "none" else "none",
+        )  # fmt: skip
+        cfg["chat"]["provider"] = provider
+        config.save(cfg)
+        if provider == "anthropic":
+            if importlib.util.find_spec("anthropic") is None:
+                print("Claude needs the chat extra: reinstall with hasta[chat] (the installer does this).")
+            print(
+                "Hasta uses Claude through your Anthropic account. Sign in once with\n"
+                "  ant auth login        # or set ANTHROPIC_API_KEY"
             )
+        elif provider == "ollama":
+            print("Hasta will use your local Ollama (https://ollama.com). Pull a model first, e.g.\n  ollama pull qwen2.5:3b")
 
-    provider = _choose(
-        "\nChat with Hasta beyond simple commands, using", ["none", "anthropic", "ollama"],
-        cfg["chat"]["provider"] if cfg["chat"]["provider"] != "none" else "none",
-    )  # fmt: skip
-    cfg["chat"]["provider"] = provider
-    if provider == "anthropic":
-        if importlib.util.find_spec("anthropic") is None:
-            print("Claude needs the chat extra: reinstall with hasta[chat] (the installer does this).")
-        print(
-            "Hasta uses Claude through your Anthropic account. Sign in once with\n"
-            "  ant auth login        # or set ANTHROPIC_API_KEY"
-        )
-    elif provider == "ollama":
-        print("Hasta will use your local Ollama (https://ollama.com). Pull a model first, e.g.\n  ollama pull qwen2.5:3b")
+        if _ask(
+            "\nTeach Hasta your own hand's basic shapes now? (point, open, fist, peace: about a minute;"
+            " this makes recognition much more reliable)",
+            True,
+        ):
+            from hasta.train import record
+
+            for name in ("point", "open", "fist", "peace"):
+                print(f"\n{name}: a window opens; show the {name} shape when the countdown ends.")
+                record(name, seconds=3.0, rounds=2, camera=cfg["camera"])
+    except KeyboardInterrupt:
+        config.save(cfg)
+        print("\n\nStopped. What's done is saved; run hasta setup again to finish.")
+        return 1
     path = config.save(cfg)
-    print(f"\nSaved {path}\nStart Hasta with: hasta      Teach it a gesture with: hasta train NAME")
+    print(f"\nSaved {path}\nStart Hasta with: hasta      Teach it more gestures with: hasta train NAME")
     return 0
 
 
@@ -236,11 +327,16 @@ def cmd_doctor(_: argparse.Namespace) -> int:
     line(importlib.util.find_spec("mediapipe") is not None, "mediapipe installed")
     line(importlib.util.find_spec("pynput") is not None, "pynput installed (mouse and keyboard)")
     if cfg["voice"]["enabled"]:
-        line(importlib.util.find_spec("vosk") is not None, "vosk installed (hearing)")
-        line(models.speech_model(download=False) is not None, "speech model downloaded")
-        from hasta.voice.speak import Speaker
+        if cfg["voice"]["hearing"] == "good":
+            line(any(models.whisper_dir().glob("**/model.bin")), "Whisper downloaded (hearing)")
+        if cfg["voice"]["wake_word"] or cfg["voice"]["hearing"] != "good":
+            line(models.speech_model(download=False) is not None, "small speech model downloaded")
+        if cfg["voice"]["speech"] == "natural":
+            line(models.piper_voice(download=False) is not None, "natural voice downloaded")
+        else:
+            from hasta.voice.speak import system_command
 
-        line(Speaker().available, "a system voice to speak with")
+            line(system_command() is not None, "a system voice to speak with")
     if cfg["chat"]["provider"] == "anthropic":
         line(importlib.util.find_spec("anthropic") is not None, "anthropic installed (chat)")
         if shutil.which("ant"):
@@ -250,6 +346,35 @@ def cmd_doctor(_: argparse.Namespace) -> int:
     if MAC:
         print("  · if gestures don't move anything: allow Accessibility for your terminal")
     return 0 if ok else 1
+
+
+class _Tee:
+    def __init__(self, stream, log) -> None:  # noqa: ANN001
+        self._stream, self._log = stream, log
+
+    def write(self, text: str) -> int:
+        self._log.write(text)
+        self._log.flush()
+        return self._stream.write(text)
+
+    def flush(self) -> None:
+        self._stream.flush()
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(self._stream, name)
+
+
+def _log_to_file() -> None:
+    """Everything Hasta prints also goes to hasta.log, so a problem can be looked at after."""
+    import datetime
+
+    path = paths.home() / "hasta.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    log = open(path, "w", encoding="utf-8")  # noqa: SIM115 - open for the whole run
+    log.write(f"Hasta {__version__} · {datetime.datetime.now():%Y-%m-%d %H:%M} · {sys.platform} · "
+              f"Python {sys.version.split()[0]} · {' '.join(sys.argv)}\n")  # fmt: skip
+    sys.stdout = _Tee(sys.stdout, log)
+    sys.stderr = _Tee(sys.stderr, log)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -291,6 +416,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("config", help="show where the settings file is")
 
     args = p.parse_args(argv)
+    if args.command in (None, "run", "train", "setup"):
+        _log_to_file()
     commands = {
         None: cmd_run, "run": cmd_run, "train": cmd_train, "gestures": cmd_gestures,
         "forget": cmd_forget, "bind": cmd_bind, "unbind": cmd_unbind, "bindings": cmd_bindings,

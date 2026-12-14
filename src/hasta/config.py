@@ -49,7 +49,9 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         "wake_word": False,  # listen all the time for the wake phrase (costs a little CPU)
         "wake_phrase": "hey lantern",
-        "voice": None,  # a system voice name, or the default
+        "hearing": "good",  # good: Whisper (~140 MB) · light: Vosk only (~40 MB)
+        "speech": "natural",  # natural: Piper neural voice (~63 MB) · system: the computer's voices
+        "voice": None,  # a system voice name, when speech is "system"
     },
     "chat": {
         "provider": "none",  # none | anthropic | ollama
