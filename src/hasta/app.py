@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 import time
 from typing import Any
@@ -26,6 +27,15 @@ from hasta.voice.speak import Speaker
 
 
 def screen_size() -> tuple[int, int]:
+    if sys.platform == "darwin":
+        # Not Tk on a Mac: it clashes with the OpenCV window and can crash Tcl from another thread.
+        try:
+            import Quartz  # comes with pynput
+
+            bounds = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+            return int(bounds.size.width), int(bounds.size.height)
+        except Exception:  # noqa: BLE001
+            return 1920, 1080
     try:
         import tkinter
 
@@ -66,6 +76,7 @@ class Hasta:
         self.running = True
         self.replies: queue.Queue[Reply] = queue.Queue()
         self._thinking = False
+        self._asking = False
         self.ears = None
         self.chat = None
         self.apps: dict[str, str] = {}
@@ -110,19 +121,38 @@ class Hasta:
         if self.ears is None:
             self.say("I can't hear yet. Run hasta setup to turn on voice.")
             return
-        if self.ears.listening or self._thinking:
+        # One listen at a time: a second request while one runs (holding a hand, then v) is
+        # ignored, not answered with "I didn't catch that".
+        if self._asking or self._thinking:
             return
+        self._asking = True
 
         def run() -> None:
-            self.window.lantern.mood = "listening"
-            if self.speaker:
-                self.speaker.say(companion.line("listening"))
-                while self.speaker.busy:
-                    time.sleep(0.05)
-            text = self.ears.listen_once(
-                phrases=self.phrases, on_partial=lambda p: self.window.say(p + "…", 2)
-            )
-            self._heard(text)
+            try:
+                self.window.lantern.mood = "listening"
+                if self.speaker:
+                    self.speaker.say(companion.line("listening"))
+                    while self.speaker.busy:
+                        time.sleep(0.05)
+                loudest = 0.0
+
+                def partial(p: str) -> None:
+                    self.window.say(p + "…", 2)
+
+                started = time.monotonic()
+                text = self.ears.listen_once(phrases=self.phrases, on_partial=partial)
+                loudest = self.ears.level
+                if not text and time.monotonic() - started > 2 and loudest < 1e-4:
+                    # Pure silence: the microphone isn't reaching us at all.
+                    self.replies.put(Reply(
+                        "I can't hear the microphone. Allow Microphone for your terminal in "
+                        "System Settings, Privacy and Security."
+                        if sys.platform == "darwin" else "I can't hear the microphone."
+                    ))  # fmt: skip
+                    return
+                self._heard(text)
+            finally:
+                self._asking = False
 
         threading.Thread(target=run, daemon=True).start()
 
