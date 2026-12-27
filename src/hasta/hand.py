@@ -87,6 +87,14 @@ class Hand:
     def curled(self, finger: str) -> bool:
         return self.bend(finger) > 95
 
+    @property
+    def thumb_out(self) -> bool:
+        """The thumb sticks out, clear of the fingers: a thumbs up, not a fist."""
+        tip = self.points[THUMB_TIP, :2]
+        near = min(np.linalg.norm(tip - self.points[j, :2]) for j in (INDEX_MCP, INDEX_PIP, MIDDLE_PIP))
+        across = np.linalg.norm(tip - self.points[LITTLE_MCP, :2])
+        return bool(near / self.palm > 0.6 and across / self.palm > 1.2)
+
 
 def builtin_gesture(hand: Hand) -> str | None:
     """Shapes that work before anything is trained: open, fist, point, peace.
@@ -94,6 +102,8 @@ def builtin_gesture(hand: Hand) -> str | None:
     Every finger must be clearly straight or clearly curled; a hand in between is nothing."""
     up = tuple(f for f in FINGERS if hand.extended(f))
     if any(not hand.curled(f) for f in FINGERS if f not in up):
+        return None
+    if not up and hand.thumb_out:
         return None
     return {
         ("index", "middle", "ring", "little"): "open",

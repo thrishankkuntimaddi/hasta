@@ -83,6 +83,11 @@ def record(name: str, seconds: float = 4.0, rounds: int = 3, add: bool = False,
 
 
 def warn_lookalikes(library: Library) -> None:
+    for gesture, shape in library.overlaps().items():
+        print(
+            f"[hasta] heads up: {gesture} is the same shape as the built-in {shape}, so {shape} (and its "
+            f"swipes and holds) won't work. To get it back: hasta forget {gesture}"
+        )
     for gesture, (other, share) in library.classifier().confusions().items():
         if share >= 0.15:
             print(

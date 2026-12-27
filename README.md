@@ -14,9 +14,10 @@ seconds, and talk to it when your hands are busy.
 - **Voice.** Hold an open hand (or press `v`) and say "open Spotify", "next slide",
   "volume down". With a chat model (Claude, or a free local model through Ollama) you can
   ask it anything, and it answers out loud.
-- **Light and private.** Camera frames and your voice never leave your computer. The two
-  downloads are a hand model (~8 MB) and, for voice, a speech recognizer (~40 MB). Hasta
-  speaks with your computer's own voices.
+- **Light and private.** Camera frames and the sound of your voice never leave your computer. The
+  only required download is a hand model (~8 MB). Voice adds Whisper for hearing (~140 MB) and a
+  natural voice to speak with (~63 MB), or pick the light options in setup: a small recognizer
+  (~40 MB, also used for the wake phrase) and your computer's own voices.
 - **Mac, Windows and Linux.**
 
 ## Install
@@ -123,9 +124,10 @@ To chat about anything else, pick a model in `hasta setup`:
 Turn on the wake phrase in setup to say *"hey lantern, …"* without lifting a hand (change it with
 `"wake_phrase"` in the config; plain English words are heard most reliably).
 
-Hasta listens first for whole commands it knows (the built-ins, "open" plus each app installed
-on your computer, and your gestures' names), which it hears far more reliably than free speech,
-then falls back to free speech for everything else.
+Hasta records until you stop talking, then writes down what you said with Whisper (or the small
+Vosk recognizer, if you chose the light option). When that comes close to something it knows (a
+built-in command, "open" plus an app installed on your computer, or one of your gestures' names),
+it uses the known command; anything else is taken as you said it.
 
 ## How it works
 

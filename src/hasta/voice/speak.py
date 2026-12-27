@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 WIN_SPEAK = (
@@ -86,6 +87,12 @@ class Speaker:
         self._cut.set()
         if self._proc and self._proc.poll() is None:
             self._proc.terminate()
+
+    def finish(self, timeout: float = 5.0) -> None:
+        """Waits for what's already being said, up to `timeout` seconds."""
+        end = time.monotonic() + timeout
+        while self.busy and time.monotonic() < end:
+            time.sleep(0.05)
 
     def close(self) -> None:
         self.stop()

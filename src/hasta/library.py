@@ -10,7 +10,8 @@ import numpy as np
 
 from hasta import paths
 from hasta.classifier import NONE, GestureClassifier
-from hasta.features import FEATURE_SIZE, FEATURE_VERSION
+from hasta.features import FEATURE_SIZE, FEATURE_VERSION, Z_WEIGHT
+from hasta.hand import BUILTIN_GESTURES, Hand, builtin_gesture
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 
@@ -22,6 +23,23 @@ def check_name(name: str) -> str:
     if not NAME.match(name):
         raise ValueError("gesture names are letters, numbers and dashes, up to 32 (like thumbs-up)")
     return name
+
+
+def same_as_builtin(name: str, samples: np.ndarray) -> str | None:
+    """The built-in shape these samples mostly are, if it goes by another name.
+
+    Trained gestures win, so such a gesture silently takes over the built-in one's jobs."""
+    if name in BUILTIN_GESTURES or name == NONE or not len(samples):
+        return None
+    seen: dict[str, int] = {}
+    for f in samples:
+        points = np.zeros((21, 3))
+        points[1:] = np.asarray(f[:60], dtype=float).reshape(20, 3)
+        points[:, 2] /= Z_WEIGHT
+        if shape := builtin_gesture(Hand(points, points)):
+            seen[shape] = seen.get(shape, 0) + 1
+    shape = max(seen, key=seen.__getitem__, default=None)
+    return shape if shape and seen[shape] >= len(samples) / 2 else None
 
 
 class Library:
@@ -64,6 +82,12 @@ class Library:
             f.unlink()
             return True
         return False
+
+    def overlaps(self) -> dict[str, str]:
+        """Your gestures that are the same shape as a built-in you haven't trained yourself."""
+        mine = self.load()
+        found = {name: same_as_builtin(name, x) for name, x in mine.items()}
+        return {name: shape for name, shape in found.items() if shape and shape not in mine}
 
     def classifier(self, strictness: float = 1.0) -> GestureClassifier:
         return GestureClassifier(strictness=strictness).fit(self.load())

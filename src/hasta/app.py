@@ -63,6 +63,7 @@ def recognize(hand: Hand, trained: GestureClassifier, builtins: bool) -> str | N
 class Hasta:
     def __init__(self, cfg: dict[str, Any], dry_run: bool = False, window: bool | None = None) -> None:
         self.cfg = cfg
+        self.dry_run = dry_run
         self.window = Window(cfg["window"] if window is None else window)
         voice = cfg["voice"]
         # Set while Hasta talks, so its own voice from the speakers isn't heard as a command.
@@ -79,6 +80,7 @@ class Hasta:
         self.screen = screen_size()
         self.paused = False
         self.running = True
+        self._goodbye = False
         self.replies: queue.Queue[Reply] = queue.Queue()
         self._thinking = False
         self._asking = False
@@ -203,6 +205,7 @@ class Hasta:
             self._set_paused(False, quiet=True)
         elif reply.control == "quit":
             self.running = False
+            self._goodbye = True
         if reply.action:
             self.do(reply.action)
 
@@ -253,6 +256,12 @@ class Hasta:
         builtins = bool(self.cfg["builtin_gestures"])
         known = sorted(set(self.trained.gestures) | (set(BUILTIN_GESTURES) if builtins else set()))
         print(f"[hasta] watching for: {', '.join(known) or 'nothing yet (train one: hasta train NAME)'}")
+        for name, shape in Library().overlaps().items() if builtins else ():
+            print(f"[hasta] {name} is the same shape as the built-in {shape}, so {shape} won't work. "
+                  f"To get it back: hasta forget {name}")  # fmt: skip
+        if self.dry_run:
+            print("[hasta] DRY RUN: only showing gestures, nothing is pressed or opened. "
+                  "Run without --dry-run to control the computer.")  # fmt: skip
         print("[hasta] in the window: p pauses, v talks to Hasta, q quits.")
         self.say(companion.line("hello"))
         last_wrist: np.ndarray | None = None
@@ -289,7 +298,9 @@ class Hasta:
                     gesture, hand.wrist if hand else None, hand.palm if hand else 1.0, t
                 ):
                     action = self.binder.handle(event)
-                    if action:
+                    if self.paused and event.trigger == "open:hold":
+                        self._set_paused(False)
+                    elif action:
                         self.do(action, event.trigger)
 
                 now_pointing = (
@@ -313,6 +324,8 @@ class Hasta:
             if self.ears:
                 self.ears.close()
             if self.speaker:
+                if self._goodbye:
+                    self.speaker.finish()
                 self.speaker.close()
             self.window.close()
 
@@ -332,8 +345,8 @@ class Hasta:
         talk = (0.5 + 0.5 * np.sin(time.monotonic() * 18)) if talking else 0.0
         w.gesture = self.recognizer.current or ""
         w.status = (
-            "Paused · p to resume" if self.paused
-            else f"{self._seeing} · p pause · v talk · q quit"
+            "Paused · hold an open hand or press p to resume" if self.paused
+            else f"{'DRY RUN · ' if self.dry_run else ''}{self._seeing} · p pause · v talk · q quit"
         )  # fmt: skip
         key = w.frame(frame, hands, talk)
         if key == ord("q"):

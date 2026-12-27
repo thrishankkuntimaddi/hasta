@@ -93,8 +93,8 @@ class Lantern:
 
 
 LINES = {
-    "hello": ["Hi, I'm Hasta. Wave hello any time.", "Hasta here. Hands up when you're ready."],
-    "paused": ["Hands off. I'll wait.", "Pausing. Wave to wake me."],
+    "hello": ["Hi, I'm Hasta. Point to move the mouse.", "Hasta here. Hands up when you're ready."],
+    "paused": ["Pausing. Hold up an open hand to wake me."],
     "resumed": ["I'm watching again.", "Back on."],
     "listening": ["Yes?", "I'm listening.", "Go ahead."],
     "no_chat": [
