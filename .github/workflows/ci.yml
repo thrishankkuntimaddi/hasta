@@ -18,5 +18,6 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python }}
+          activate-environment: true   # uv pip install needs a virtual environment to install into
       - run: uv pip install -e ".[dev]"
       - run: uv run --no-sync pytest -q
