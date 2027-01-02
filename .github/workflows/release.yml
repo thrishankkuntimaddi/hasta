@@ -26,6 +26,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
+          activate-environment: true   # uv pip install needs a virtual environment to install into
       - run: uv pip install ".[all]" pyinstaller
       - name: Build
         shell: bash
